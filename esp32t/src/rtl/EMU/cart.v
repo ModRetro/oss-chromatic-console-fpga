@@ -13,6 +13,9 @@ module cart
     input               cpu_stop,
     input               DMA_on,
     input               hdma_active,
+    input               hdma_cart_active,
+    input               hdma_cart_rd,
+    input               hdma_cart_phi,
     input               wr,
     input               rd,
     input   [15:0]      a,
@@ -22,21 +25,30 @@ module cart
 
     output  reg [15:0]  CART_A,
     output              CART_CLK,
-    output  reg         CART_CS = 1'd1,
+    output              CART_CS,
     input   [7:0]       CART_D_IN,
     output  [7:0]       CART_D_OUT,
-    output  reg         CART_RD,
-    output  reg         CART_WR = 1'd1,
+    output              CART_RD,
+    output              CART_WR,
     output              CART_DATA_DIR_E,
     output  reg [7:0]   CART_DIN_r1
 );
 
     reg CART_DATA_DIR = 1'd0;
   
-    assign CART_DATA_DIR_E = ~CART_DATA_DIR;
+    reg CART_CS_cpu = 1'b1;
+    reg CART_RD_cpu;
+    reg CART_WR_cpu = 1'b1;
+
+    // HDMA can change the cartridge address every 2 MHz cycle even
+    // in normal CPU speed. Use the same phase as the HDMA engine.
+    assign CART_CS = hdma_cart_active ? nCS : CART_CS_cpu;
+    assign CART_RD = hdma_cart_active ? ~hdma_cart_rd : CART_RD_cpu;
+    assign CART_WR = hdma_cart_active ? 1'b1 : CART_WR_cpu;
+    assign CART_DATA_DIR_E = hdma_cart_active ? 1'b1 : ~CART_DATA_DIR;
 
     reg phi;
-    assign CART_CLK = phi; 
+    assign CART_CLK = hdma_cart_active ? hdma_cart_phi : phi;
     
     reg [7:0]   CART_DOUT_r1;
     assign CART_D_OUT = CART_DOUT_r1;
@@ -68,9 +80,9 @@ module cart
         if(gbreset)
         begin
             CART_DATA_DIR <= 1'b0;
-            CART_RD <= 1'd1;
-            CART_WR <= 1'd1;
-            CART_CS <= 1'd1;
+            CART_RD_cpu <= 1'd1;
+            CART_WR_cpu <= 1'd1;
+            CART_CS_cpu <= 1'd1;
             counter <= 'd9;
             phi     <= 'd0;
         end
@@ -97,18 +109,18 @@ module cart
                 begin
                     if(cpu_halt)
                         phi     <=   1'd1;
-                    CART_RD <=   1'd0;
-                    CART_CS <=   1'd1;
+                    CART_RD_cpu <=   1'd0;
+                    CART_CS_cpu <=   1'd1;
                 end
                 16'd3:
                 begin
 //                    CART_A <= a;
                     if(wr)
-                        CART_RD        <= 1'd1;
+                        CART_RD_cpu        <= 1'd1;
                 end
                 16'd4:
                 begin
-                    CART_CS <= nCS;
+                    CART_CS_cpu <= nCS;
                 end
                 16'd7:
                     if(wr)
@@ -118,12 +130,12 @@ module cart
                     phi             <= 1'd0;
                     if(wr)
                     begin
-                        CART_WR         <= 1'd0;
+                        CART_WR_cpu         <= 1'd0;
                     end
                 end
                 16'd14:
                 begin
-                    CART_WR         <= 1'd1;
+                    CART_WR_cpu         <= 1'd1;
                     CART_DATA_DIR   <=  1'd0;
                 end
                 endcase
@@ -150,14 +162,14 @@ module cart
                            end
                         end
                     end
-                    CART_RD <=   1'd0;
-                    CART_CS <=   1'd1;
+                    CART_RD_cpu <=   1'd0;
+                    CART_CS_cpu <=   1'd1;
                 end
                 16'd1:
                 begin
-                    CART_CS <= nCS;
+                    CART_CS_cpu <= nCS;
                     if(wr)
-                        CART_RD        <= 1'd1;
+                        CART_RD_cpu        <= 1'd1;
                 end
                 16'd3:
                     if(wr)
@@ -167,12 +179,12 @@ module cart
                     phi             <= 1'd0;
                     if(wr)
                     begin
-                        CART_WR         <= 1'd0;
+                        CART_WR_cpu         <= 1'd0;
                     end
                 end
                 16'd7:
                 begin
-                    CART_WR         <= 1'd1;
+                    CART_WR_cpu         <= 1'd1;
                     CART_DATA_DIR   <=  1'd0;
                 end
                 endcase
