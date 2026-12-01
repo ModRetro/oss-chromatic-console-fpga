@@ -16,6 +16,8 @@ entity gbc_snd is
 	port (
         clk          : in std_logic;
         ce           : in std_logic;
+        dac_ce       : in std_logic; -- Preserve Chromatic analog DAC clock
+        apu_framecount_en : in std_logic;
         reset        : in std_logic;
 
         is_gbc       : in std_logic;
@@ -54,10 +56,8 @@ architecture SYN of gbc_snd is
     subtype wav_t is std_logic_vector(3 downto 0);
     type wav_arr_t is array(0 to 31) of wav_t;
 
-    signal en_snd            : std_logic; -- Enable at base sound frequency (4.19MHz)
     signal en_snd2           : std_logic; -- Enable at clk/2
     signal en_snd4           : std_logic; -- Enable at clk/4
-    signal en_512            : std_logic; -- 512Hz enable 
 
     signal en_snden2         : std_logic; -- Enable at clk/2
     signal en_snden4         : std_logic; -- Enable at clk/4
@@ -217,23 +217,10 @@ begin
       	SaveStateBus_Dout <= wired_or;
    	end process;
 
-    en_snd2 <= en_snd and en_snden2;
-    en_snd4 <= en_snd and en_snden4;
+    en_snd2 <= ce and en_snden2;
+    en_snd4 <= ce and en_snden4;
 
-    process (clk)
-    begin
-        if rising_edge(clk) then
-           	if reset = '1' then
-				en_snd <= SS_Sound1(0); --'0';
-           	else
-				if ce = '1' then
-					en_snd <= not en_snd;
-				end if;
-           	end if;
-      	end if;
-    end process;
-   
-   SS_Sound1_BACK(         0) <= en_snd;
+   SS_Sound1_BACK(         0) <= '0';
    SS_Sound1_BACK(3 downto 1) <= std_logic_vector(to_unsigned(framecnt, 3));
    SS_Sound1_BACK(         4) <= en_len_r ;
    SS_Sound1_BACK(         5) <= en_snden2;
@@ -241,19 +228,16 @@ begin
    SS_Sound1_BACK(         7) <= en_len   ;
    SS_Sound1_BACK(         8) <= en_env   ;
    SS_Sound1_BACK(         9) <= en_sweep ;
-   SS_Sound1_BACK(        10) <= en_512   ;
+   SS_Sound1_BACK(        10) <= '0'   ;
    
 
     -- Calculate divided and frame sequencer clock enables
-    process (clk)
+    frame_sequencer : process (clk)
         variable clkcnt   : unsigned(1 downto 0);
-        variable cnt_512  : unsigned(12 downto 0);
-        variable temp_512 : unsigned(13 downto 0);
     begin
 		if rising_edge(clk) then
 			if reset = '1' then
 				clkcnt  := "00";
-				cnt_512 := (others => '0');
 				framecnt  <= to_integer(unsigned(SS_Sound1(3 downto 1))); -- 0;
 				en_len_r  <= SS_Sound1( 4);                               -- '0';
 				en_snden2 <= SS_Sound1( 5);                               -- '0';
@@ -261,10 +245,8 @@ begin
 				en_len    <= SS_Sound1( 7);                               -- '0';
 				en_env    <= SS_Sound1( 8);                               -- '0';
 				en_sweep  <= SS_Sound1( 9);                               -- '0';
-				en_512    <= SS_Sound1(10);                               -- '0';
 			elsif snd_enable = '0' then --only clock frame sequencer if sound is enabled, restart at 0 
 				clkcnt  := "00";
-				cnt_512 := (others => '0');
 				framecnt  <= 0;
 				en_len_r  <= '0';
 				en_snden2 <= '0';
@@ -272,58 +254,53 @@ begin
 				en_len    <= '0';
 				en_env    <= '0';
 				en_sweep  <= '0';
-				en_512    <= '0';
-			elsif ce = '1' then
-				-- Base clock divider
-				if en_snd = '1' then
+			else
+				-- Frame sequencer (length, envelope, sweep) clock enables
+				if ce = '1' then
+					en_len   <= '0';
+					en_env   <= '0';
+					en_sweep <= '0';
+					en_len_r <= en_len; -- For reg write quirks
+
+					if apu_framecount_en = '1' then
+						if framecnt = 0 or framecnt = 2 or framecnt = 4 or framecnt = 6 then
+							en_len   <= '1';
+						end if;
+						if framecnt = 2 or framecnt = 6 then
+							en_sweep <= '1';
+						end if;
+						if framecnt = 7 then
+							en_env <= '1';
+						end if;
+
+						if framecnt < 7 then
+							framecnt <= framecnt + 1;
+						else
+							framecnt <= 0;
+						end if;
+					end if;
+				end if;
+
+				if ce = '1' then
+					-- Base clock divider
 					clkcnt := clkcnt + 1;
 					if clkcnt(0) = '1' then
 						en_snden2 <= '1';
 					else
 						en_snden2 <= '0';
 					end if;
+
 					if clkcnt = "11" then
 						en_snden4 <= '1';
 					else
 						en_snden4 <= '0';
 					end if;
 				end if;
-
-				-- Frame sequencer (length, envelope, sweep) clock enables
-				en_len   <= '0';
-				en_env   <= '0';
-				en_sweep <= '0';
-				if en_512 = '1' then
-					en_len_r <= not en_len_r;
-					if framecnt = 0 or framecnt = 2 or framecnt = 4 or framecnt = 6 then
-						en_len   <= '1';
-						en_len_r <= not en_len_r;
-					end if;
-					if framecnt = 2 or framecnt = 6 then
-						en_sweep <= '1';
-					end if;
-					if framecnt = 7 then
-						en_env <= '1';
-					end if;
-
-					if framecnt < 7 then
-						framecnt <= framecnt + 1;
-					else
-						framecnt <= 0;
-					end if;
-				end if;
-
-				--
-				en_512 <= '0';
-				if en_snd = '1' then
-					temp_512 := ('0' & cnt_512) + to_unsigned(1, temp_512'length);
-					cnt_512  := temp_512(temp_512'high - 1 downto temp_512'low);
-					en_512 <= temp_512(13);
-				end if;
 			end if;
 		end if;
-	end process;
+    end process;
    
+
 	SS_Sound1_BACK(13 downto 11) <= sq1_swper  ;
 	SS_Sound1_BACK(          14) <= sq1_swdir  ;
 	SS_Sound1_BACK(17 downto 15) <= sq1_swshift;
@@ -1643,10 +1620,10 @@ begin
 
 	-- Analog hardware emulation
 
-	sq1_dac : apu_dac port map (clk=>clk, ce=>ce, dac_en=>sq1_dac_en, dac_input=>sq1_wav,dac_output=>sq1_dac_out);
-	sq2_dac : apu_dac port map (clk=>clk, ce=>ce, dac_en=>sq2_dac_en, dac_input=>sq2_wav,dac_output=>sq2_dac_out);
-	wav_dac : apu_dac port map (clk=>clk, ce=>ce, dac_en=>wav_enable, dac_input=>wav_wav,dac_output=>wav_dac_out);
-	noi_dac : apu_dac port map (clk=>clk, ce=>ce, dac_en=>noi_dac_en, dac_input=>noi_wav,dac_output=>noi_dac_out);
+	sq1_dac : apu_dac port map (clk=>clk, ce=>dac_ce, dac_en=>sq1_dac_en, dac_input=>sq1_wav,dac_output=>sq1_dac_out);
+	sq2_dac : apu_dac port map (clk=>clk, ce=>dac_ce, dac_en=>sq2_dac_en, dac_input=>sq2_wav,dac_output=>sq2_dac_out);
+	wav_dac : apu_dac port map (clk=>clk, ce=>dac_ce, dac_en=>wav_enable, dac_input=>wav_wav,dac_output=>wav_dac_out);
+	noi_dac : apu_dac port map (clk=>clk, ce=>dac_ce, dac_en=>noi_dac_en, dac_input=>noi_wav,dac_output=>noi_dac_out);
 
 
 	mixer : process (sq1_dac_out, sq2_dac_out, wav_dac_out, noi_dac_out, ch_map, ch_vol)

@@ -6,7 +6,7 @@
     <Device name="GW5A-25A" pn="GW5A-EV25UG256CC1/I0">gw5a25a-013</Device>
     <FileList>
         <File path="src/Gameboy_MiSTer/rtl/hdma.v" type="file.verilog" enable="1"/>
-        <File path="src/Gameboy_MiSTer/rtl/timer.v" type="file.verilog" enable="1"/>
+        <File path="src/rtl/EMU/CORE/timer.v" type="file.verilog" enable="1"/>
         <File path="src/fifo1k/fifo1k.v" type="file.verilog" enable="1"/>
         <File path="src/gowin_adc/gowin_adc.v" type="file.verilog" enable="1"/>
         <File path="src/gowin_pll_preevt/gowin_pll.v" type="file.verilog" enable="1"/>
