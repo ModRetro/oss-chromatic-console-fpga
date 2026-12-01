@@ -89,6 +89,9 @@ module gb (
     output speed,   //GBC
     output DMA_on,
     output hdma_active,
+    output hdma_cart_active,
+    output hdma_cart_rd,
+    output hdma_cart_phi,
     output cpu_stop,
     output cpu_halt,
     
@@ -153,9 +156,9 @@ wire [4:0] Savestate_RAMRWrEn;
 localparam SAVESTATE_MODULES    = 8;
 wire [63:0] SaveStateBus_wired_or[0:SAVESTATE_MODULES-1];
 
-wire [56:0] SS_Top;
-wire [56:0] SS_Top_BACK;
-eReg_SavestateV #(0, 31, 56, 0, 64'h0000000000800000) iREG_SAVESTATE_Top (clk_sys, SaveStateBus_Din, SaveStateBus_Adr, SaveStateBus_wren, SaveStateBus_rst, SaveStateBus_wired_or[6], SS_Top_BACK, SS_Top);  
+wire [60:0] SS_Top;
+wire [60:0] SS_Top_BACK;
+eReg_SavestateV #(0, 31, 60, 0, 64'h1000000000800000) iREG_SAVESTATE_Top (clk_sys, SaveStateBus_Din, SaveStateBus_Adr, SaveStateBus_wren, SaveStateBus_rst, SaveStateBus_wired_or[6], SS_Top_BACK, SS_Top);
 
 wire [10:0] SS_Top2;
 wire [10:0] SS_Top2_BACK;
@@ -349,8 +352,8 @@ wire cpu_m1_n;
 wire cpu_mreq_n;
 
 wire ce_cpu = cpu_speed ? ce_2x:ce;
-// when hdma is enabled stop CPU (GBC). Finish read/write before stopping CPU
-wire hdma_cpu_stop = (isGBC & hdma_active & cpu_rd_n & cpu_wr_n);
+// HDMA starts/stops on machine-cycle boundaries.
+wire hdma_cpu_stop = (isGBC & hdma_rd);
 wire cpu_clken = ~hdma_cpu_stop & ce_cpu;
 
 reg reset_r  = 1;
@@ -360,6 +363,58 @@ always  @ (posedge clk_sys) begin
     if(ce)
         reset_r <= reset;
 end
+
+// Generate PHI signal. Normally the CPU runs from the PHI signal but the current CPU does not use it.
+// So here we sync to the CPU Tstates.
+reg [2:0] phi_clk_div;
+always @(posedge clk_sys) begin
+	if (reset_ss) begin
+		phi_clk_div <= SS_Top[59:57]; // 3'd0;
+	end else begin
+		if (ce_2x) begin
+			phi_clk_div <= phi_clk_div + 1'b1;
+		end
+
+		if (cpu_clken & cpu_halt) begin
+			if (TSTATEo == 3'd4) begin
+				if (cpu_speed) begin
+					phi_clk_div[1:0] <= 2'd1;
+				end else begin
+					phi_clk_div <= 3'd2;
+				end
+			end
+		end
+	end
+end
+
+wire phi_1m = ~phi_clk_div[2];
+wire phi_2m = ~phi_clk_div[1];
+
+
+wire dma_phi = cpu_speed ? phi_2m : phi_1m;
+wire dma_phi_r_ce = ce_2x & (cpu_speed ? (phi_clk_div[1:0] == 2'd3) : (phi_clk_div == 3'd7));
+wire dma_phi_f_ce = ce_2x & (cpu_speed ? (phi_clk_div[1:0] == 2'd1) : (phi_clk_div == 3'd3));
+
+wire cpu_phi = (cpu_speed ? phi_2m : phi_1m) | ~cpu_halt;
+
+reg cpu_phi_d;
+
+assign SS_Top_BACK[59:57] = phi_clk_div;
+assign SS_Top_BACK[   60] = cpu_phi_d;
+
+always @(posedge clk_sys) begin
+	if(reset_ss) cpu_phi_d <= SS_Top[60]; // 1'b1
+	else if (ce_2x) cpu_phi_d <= cpu_phi;
+end
+
+wire cpu_phi_r_ce = ce_2x & cpu_halt & (cpu_speed ? (phi_clk_div[1:0] == 2'd3) : (phi_clk_div == 3'd7) );
+//wire cpu_phi_f_ce = ce_2x & cpu_halt & (cpu_speed ? (phi_clk_div[1:0] == 2'd1) : (phi_clk_div == 3'd3) );
+// There is an issue with falling edge missing when going out of Halt with the current CPU so do it another way.
+wire cpu_phi_f_ce = ce_2x & cpu_phi_d & ~cpu_phi;
+
+
+wire hdma_phi_r_ce = ce_2x & (phi_clk_div[1:0] == 2'd3);
+wire hdma_phi_f_ce = ce_2x & (phi_clk_div[1:0] == 2'd1);
 
 reg old_cpu_wr_n;
 
@@ -478,11 +533,14 @@ end
 // --------------------------------------------------------------------
 
 wire audio_rd = !cpu_rd_n && sel_audio;
-wire audio_wr = !cpu_wr_n_edge && sel_audio;
+wire audio_wr = !cpu_wr_n && sel_audio;
+wire apu_framecount_en;
 
 gbc_snd audio (
     .clk                ( clk_sys           ),
-    .ce            ( ce_2x           ),
+    .ce            ( ce              ),
+    .dac_ce        ( ce_2x           ),
+    .apu_framecount_en ( apu_framecount_en ),
     .reset          ( reset_ss          ),
     
     .is_gbc        ( isGBC           ),
@@ -692,6 +750,9 @@ timer timer (
     .reset               ( reset_ss      ),
     .clk_sys               ( clk_sys       ),
     .ce                  ( ce_cpu        ), //2x in fast mode
+    .ce_4MHz             ( ce            ),
+    .cpu_speed           ( cpu_speed     ),
+    .apu_framecount_en   ( apu_framecount_en ),
          
     .irq                 ( timer_irq     ),
                  
@@ -805,6 +866,9 @@ video video (
     .cpu_wr      ( !cpu_wr_n_edge ),
     .cpu_di      ( cpu_do        ),
     .cpu_do      ( video_do      ),
+    .cpu_phi     ( dma_phi       ),
+    .cpu_phi_r_ce( dma_phi_r_ce  ),
+    .cpu_phi_f_ce( dma_phi_f_ce  ),
     
     .lcd_on      ( lcd_on_int        ),
     .lcd_clkena  ( lcd_clkena_int),
@@ -879,8 +943,13 @@ wire [7:0] vram_di = (hdma_read_wram_bus) ? wram_do :
                         (hdma_read_ext_bus) ? ext_bus_di :
                         cpu_do;
 
-wire vram_wren = video_rd?1'b0:!vram_bank&&((hdma_rd&&isGBC)||cpu_wr_vram);
-wire vram1_wren = video_rd?1'b0:vram_bank&&((hdma_rd&&isGBC)||cpu_wr_vram);
+// The Chromatic RAM port has a clock enable. Commit one byte at
+// the end of the 2 MHz low phase, before the DMA address advances.
+wire hdma_vram_write = isGBC & hdma_rd & hdma_phi_r_ce;
+wire vram_port_ce = ce_cpu | hdma_vram_write;
+wire vram_write = (isGBC & hdma_rd) ? hdma_vram_write : cpu_wr_vram;
+wire vram_wren = !video_rd & !vram_bank & vram_write;
+wire vram1_wren = !video_rd & vram_bank & vram_write;
 
 wire [15:0] hdma_target_addr;
 wire [12:0] vram_addr = video_rd?video_addr:(hdma_rd&&isGBC)?hdma_target_addr[12:0]:(dma_rd&&dma_sel_vram)?dma_addr[12:0]:cpu_addr[12:0];
@@ -889,7 +958,7 @@ wire [7:0] Savestate_RAMReadData_VRAM0, Savestate_RAMReadData_VRAM1;
 
 dpramV #(13) vram0 (
     .clock_a   (clk_sys  ),
-    .ce_a      (ce_cpu),
+    .ce_a      (vram_port_ce),
     .address_a (vram_addr),
     .wren_a    (vram_wren),
     .data_a    (vram_di  ),
@@ -905,7 +974,7 @@ dpramV #(13) vram0 (
 //separate 8k for vbank1 for gbc because of BG reads
 dpramV #(13) vram1 (
     .clock_a   (clk_sys   ),
-    .ce_a      (ce_cpu),
+    .ce_a      (vram_port_ce),
     .address_a (vram_addr ),
     .wren_a    (vram1_wren),
     .data_a    (vram_di   ),
@@ -949,7 +1018,12 @@ hdma hdma(
     .wr                ( !cpu_wr_n_edge   ),
     .dout                  ( hdma_do       ),
     .din               ( cpu_do        ),
-    
+
+    .cpu_phi_r_ce      ( cpu_phi_r_ce  ),
+    .cpu_phi_f_ce      ( cpu_phi_f_ce  ),
+    .hdma_phi_r_ce     ( hdma_phi_r_ce ),
+    .hdma_phi_f_ce     ( hdma_phi_f_ce ),
+
     .lcd_mode          ( lcd_mode_int     ),
     
     // dma connection
@@ -1013,7 +1087,7 @@ wire [14:0] wram_addr = (wram_addr_i[12]) ? { wram_bank_o, wram_addr_i[11:0] }  
                               
 dpramV #(15) wram ( 
     .clock_a   (clk_sys),
-    .ce_a      (ce_cpu),
+    .ce_a      (ce_cpu | hdma_read_wram_bus),
     .address_a (wram_addr),
     .wren_a    (wram_wren),
     .data_a    (cpu_do),
@@ -1041,7 +1115,7 @@ end
 // ------------------------ internal boot rom -------------------------
 // --------------------------------------------------------------------
 
-// writing 01(GB) or 11(GBC) to $ff50 disables the internal rom
+// Writing a value with bit 0 set to $ff50 disables the internal ROM.
 
 assign SS_Top_BACK[23] = boot_rom_enabled;
 
@@ -1049,10 +1123,8 @@ always @(posedge clk_sys) begin
     if(reset_ss)
         boot_rom_enabled <= SS_Top[23]; // 1'b1;
     else if (ce) begin 
-        if((cpu_addr == 16'hff50) && !cpu_wr_n_edge)
-        begin
-          if ((isGBC && cpu_do[7:0]==8'h11) || (!isGBC && cpu_do[0]))
-                  boot_rom_enabled <= 1'b0;
+        if((cpu_addr == 16'hff50) && !cpu_wr_n_edge && cpu_do[0]) begin
+            boot_rom_enabled <= 1'b0;
         end
     end
 end
@@ -1143,6 +1215,16 @@ end
 assign cart_di = cpu_do;
 
 assign hdma_read_ext_bus = (isGBC & hdma_rd & hdma_sel_ext_bus);
+assign hdma_cart_active = hdma_read_ext_bus;
+// When HDMA owns the external bus, decode its source directly instead
+// of routing the cartridge read strobe through the shared CPU bus mux.
+// Preserve the CGB boot ROM overlay. This signal is used only while
+// hdma_cart_active is asserted (CGB, source in cartridge ROM or RAM).
+wire hdma_boot_sel = boot_rom_enabled && !megaduck &&
+    ((hdma_source_addr[15:8] == 8'h00) ||
+     (hdma_source_addr[15:8] >= 8'h02 && hdma_source_addr[15:8] <= 8'h08));
+assign hdma_cart_rd = !hdma_boot_sel;
+assign hdma_cart_phi = phi_2m;
 wire dma_read_ext_bus = (dma_rd & dma_sel_ext_bus);
 
 assign nCS = ~( hdma_read_ext_bus ? hdma_sel_cram : dma_read_ext_bus ? dma_sel_ext_ram : (sel_cram | sel_wram) );

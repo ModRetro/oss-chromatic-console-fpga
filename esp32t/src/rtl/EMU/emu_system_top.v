@@ -234,6 +234,9 @@ module emu_system_top
     
     wire DMA_on;
     wire hdma_active;
+    wire hdma_cart_active;
+    wire hdma_cart_rd;
+    wire hdma_cart_phi;
     cart u_cart
     (
        .hclk            (hclk           ),
@@ -252,6 +255,9 @@ module emu_system_top
        .TSTATEo         (TSTATEo        ),
        .DMA_on          (DMA_on         ),
        .hdma_active     (hdma_active    ),
+       .hdma_cart_active(hdma_cart_active),
+       .hdma_cart_rd    (hdma_cart_rd    ),
+       .hdma_cart_phi   (hdma_cart_phi   ),
                                         
        .CART_A          (CART_A         ),
        .CART_CLK        (CART_CLK       ),
@@ -393,6 +399,9 @@ module emu_system_top
         .cpu_halt(cpu_halt),
         .DMA_on(DMA_on),
         .hdma_active(hdma_active),
+        .hdma_cart_active(hdma_cart_active),
+        .hdma_cart_rd(hdma_cart_rd),
+        .hdma_cart_phi(hdma_cart_phi),
         .gg_reset(1'd0),
         .gg_en(1'd0),
         .gg_code(129'd0),
