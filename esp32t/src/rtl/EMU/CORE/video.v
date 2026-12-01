@@ -409,7 +409,7 @@ assign mode =
 	mode3_l & ~mode3_end ? 2'b11 :
 	                       2'b00;
 
-assign oam_cpu_allow = ~(oam_eval | mode3);
+assign oam_cpu_allow = ~(oam_eval | mode3 | dma_active);
 assign vram_cpu_allow = ~mode3;
 
 // --------------------------------------------------------------------
