@@ -153,9 +153,9 @@ wire [4:0] Savestate_RAMRWrEn;
 localparam SAVESTATE_MODULES    = 8;
 wire [63:0] SaveStateBus_wired_or[0:SAVESTATE_MODULES-1];
 
-wire [56:0] SS_Top;
-wire [56:0] SS_Top_BACK;
-eReg_SavestateV #(0, 31, 56, 0, 64'h0000000000800000) iREG_SAVESTATE_Top (clk_sys, SaveStateBus_Din, SaveStateBus_Adr, SaveStateBus_wren, SaveStateBus_rst, SaveStateBus_wired_or[6], SS_Top_BACK, SS_Top);  
+wire [60:0] SS_Top;
+wire [60:0] SS_Top_BACK;
+eReg_SavestateV #(0, 31, 60, 0, 64'h1000000000800000) iREG_SAVESTATE_Top (clk_sys, SaveStateBus_Din, SaveStateBus_Adr, SaveStateBus_wren, SaveStateBus_rst, SaveStateBus_wired_or[6], SS_Top_BACK, SS_Top);
 
 wire [10:0] SS_Top2;
 wire [10:0] SS_Top2_BACK;
@@ -360,6 +360,55 @@ always  @ (posedge clk_sys) begin
     if(ce)
         reset_r <= reset;
 end
+
+// Generate PHI signal. Normally the CPU runs from the PHI signal but the current CPU does not use it.
+// So here we sync to the CPU Tstates.
+reg [2:0] phi_clk_div;
+always @(posedge clk_sys) begin
+	if (reset_ss) begin
+		phi_clk_div <= SS_Top[59:57]; // 3'd0;
+	end else begin
+		if (ce_2x) begin
+			phi_clk_div <= phi_clk_div + 1'b1;
+		end
+
+		if (cpu_clken & cpu_halt) begin
+			if (TSTATEo == 3'd4) begin
+				if (cpu_speed) begin
+					phi_clk_div[1:0] <= 2'd1;
+				end else begin
+					phi_clk_div <= 3'd2;
+				end
+			end
+		end
+	end
+end
+
+wire phi_1m = ~phi_clk_div[2];
+wire phi_2m = ~phi_clk_div[1];
+
+
+wire dma_phi = cpu_speed ? phi_2m : phi_1m;
+wire dma_phi_r_ce = ce_2x & (cpu_speed ? (phi_clk_div[1:0] == 2'd3) : (phi_clk_div == 3'd7));
+wire dma_phi_f_ce = ce_2x & (cpu_speed ? (phi_clk_div[1:0] == 2'd1) : (phi_clk_div == 3'd3));
+
+wire cpu_phi = (cpu_speed ? phi_2m : phi_1m) | ~cpu_halt;
+
+reg cpu_phi_d;
+
+assign SS_Top_BACK[59:57] = phi_clk_div;
+assign SS_Top_BACK[   60] = cpu_phi_d;
+
+always @(posedge clk_sys) begin
+	if(reset_ss) cpu_phi_d <= SS_Top[60]; // 1'b1
+	else if (ce_2x) cpu_phi_d <= cpu_phi;
+end
+
+wire cpu_phi_r_ce = ce_2x & cpu_halt & (cpu_speed ? (phi_clk_div[1:0] == 2'd3) : (phi_clk_div == 3'd7) );
+//wire cpu_phi_f_ce = ce_2x & cpu_halt & (cpu_speed ? (phi_clk_div[1:0] == 2'd1) : (phi_clk_div == 3'd3) );
+// There is an issue with falling edge missing when going out of Halt with the current CPU so do it another way.
+wire cpu_phi_f_ce = ce_2x & cpu_phi_d & ~cpu_phi;
+
 
 reg old_cpu_wr_n;
 
@@ -811,6 +860,9 @@ video video (
     .cpu_wr      ( !cpu_wr_n_edge ),
     .cpu_di      ( cpu_do        ),
     .cpu_do      ( video_do      ),
+    .cpu_phi     ( dma_phi       ),
+    .cpu_phi_r_ce( dma_phi_r_ce  ),
+    .cpu_phi_f_ce( dma_phi_f_ce  ),
     
     .lcd_on      ( lcd_on_int        ),
     .lcd_clkena  ( lcd_clkena_int),
