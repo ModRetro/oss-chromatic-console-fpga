@@ -928,7 +928,7 @@ always @(posedge clk_sys) begin
     if(reset_ss)
         vram_bank <= SS_Top[22]; // 1'd0;
     else if (ce_cpu) begin
-        if((cpu_addr == 16'hff4f) && !cpu_wr_n_edge && isGBC)
+        if((cpu_addr == 16'hff4f) && !cpu_wr_n_edge && isGBC && isGBC_mode)
             vram_bank <= cpu_do[0];
     end
 end
